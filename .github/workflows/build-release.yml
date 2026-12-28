@@ -1,0 +1,60 @@
+name: Build signed release APK
+
+# Jalan otomatis saat kamu push ke branch main/master, atau dipicu manual
+# dari tab "Actions" di repo GitHub (tombol "Run workflow").
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Grant execute permission for gradlew
+        run: |
+          if [ ! -f gradlew ]; then gradle wrapper; fi
+          chmod +x gradlew
+
+      - name: Build unsigned release APK (R8 + resource shrinking)
+        run: ./gradlew assembleRelease --stacktrace
+
+      - name: Create a throwaway signing key (self-signed, like Sketchware's own "Sign APK")
+        run: |
+          keytool -genkeypair -v \
+            -keystore release.keystore \
+            -alias tzxkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass tzxpassword -keypass tzxpassword \
+            -dname "CN=TZX, OU=TZX, O=TZX, L=Unknown, S=Unknown, C=ID"
+
+      - name: Find Android build-tools path
+        id: bt
+        run: echo "path=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -type d | sort -V | tail -n1)" >> "$GITHUB_OUTPUT"
+
+      - name: Sign the release APK with apksigner
+        run: |
+          APK=$(find app/build/outputs/apk/release -name "*-unsigned.apk" | head -n1)
+          "${{ steps.bt.outputs.path }}/apksigner" sign \
+            --ks release.keystore --ks-pass pass:tzxpassword --key-pass pass:tzxpassword \
+            --ks-key-alias tzxkey \
+            --out app/build/outputs/apk/release/TZX-signed.apk \
+            "$APK"
+
+      - name: Upload signed APK as build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TZX-signed-apk
+          path: app/build/outputs/apk/release/TZX-signed.apk
